@@ -56,7 +56,10 @@ module Awscr::S3
     def put(path : String, body : IO | String | Bytes, headers : Hash(String, String) = Hash(String, String).new, retries : Int32? = nil)
       http_headers = HTTP::Headers.new.merge!(headers)
       unless http_headers.has_key?("Content-Length")
-        if body.responds_to?(:size)
+        if body.is_a?(String)
+          # String#size counts characters; the header needs bytes.
+          http_headers["Content-Length"] = body.bytesize.to_s
+        elsif body.responds_to?(:size)
           http_headers["Content-Length"] = body.size.to_s
         end
       end

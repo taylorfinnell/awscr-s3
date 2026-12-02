@@ -239,6 +239,17 @@ module Awscr::S3
         http.put("/document", "abcd")
       end
 
+      it "sets the Content-Length header in bytes for a multibyte String" do
+        WebMock.stub(:put, "https://s3.amazonaws.com/document")
+          .with(body: "§5.1", headers: {"Content-Length" => "5"})
+          .to_return(status: 200)
+
+        client = Client.new("us-east-1", "some_access_key", "some_secret_key")
+
+        http = Http.new(SIGNER, client.endpoint)
+        http.put("/document", "§5.1")
+      end
+
       it "passes additional headers, when provided" do
         WebMock.stub(:put, "https://s3.amazonaws.com/document")
           .with(body: "abcd", headers: {"Content-Length" => "4", "x-amz-meta-name" => "document"})
