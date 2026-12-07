@@ -50,6 +50,7 @@ module Awscr::S3
       signer : Symbol = :v4,
       client_factory : HttpClientFactory = DefaultHttpClientFactory.new,
       max_retries : Int32 = 3,
+      retry_delay : Time::Span = 1.second,
     )
       @endpoint = compute_endpoint(@region, endpoint)
 
@@ -60,7 +61,7 @@ module Awscr::S3
         aws_secret_key: @aws_secret_key,
         aws_session_key: @aws_session_key
       )
-      @http = Http.new(@signer, @endpoint, client_factory, max_retries: max_retries)
+      @http = Http.new(@signer, @endpoint, client_factory, max_retries: max_retries, retry_delay: retry_delay)
     end
 
     # List s3 buckets
