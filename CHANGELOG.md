@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Retry requests with an exponential backoff delay (new `retry_delay` option, default 1 second, first retry and closed connections immediate), so a temporarily unavailable network doesn't burn through all retries at once. (#174, thanks @philipp-classen)
+
 ## [0.12.0] - 2026-11-27
 
 ### Added
