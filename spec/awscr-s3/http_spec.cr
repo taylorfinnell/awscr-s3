@@ -1,5 +1,33 @@
 require "../spec_helper"
 
+# Counts the calls of `close`.
+private class HttpClientWithCloseCount < HTTP::Client
+  getter close_count = 0
+
+  def close : Nil
+    @close_count += 1
+    super
+  end
+end
+
+# Keeps the clients that it made.
+private class HttpClientFactoryWithCloseCount < Awscr::S3::HttpClientFactory
+  getter clients = [] of HttpClientWithCloseCount
+
+  def acquire_raw_client(endpoint : URI) : HTTP::Client
+    HttpClientWithCloseCount.new(endpoint).tap { |client| @clients << client }
+  end
+end
+
+# Records the retry delays. It does not sleep.
+private class HttpWithoutSleep < Awscr::S3::Http
+  getter delays = [] of Time::Span
+
+  private def sleep(span : Time::Span)
+    @delays << span
+  end
+end
+
 module Awscr::S3
   SIGNER = Awscr::Signer::Signers::V4.new("blah", "blah", "blah", "blah")
 
@@ -342,6 +370,104 @@ module Awscr::S3
           http.put("/stream-retry", r, {"Content-Length" => "10"}, retries: 2)
         end
         calls.should eq(1)
+      end
+
+      it "retries a streamed GET" do
+        calls = 0
+        WebMock.stub(:get, "https://s3.amazonaws.com/flaky")
+          .to_return do
+            calls += 1
+            if calls == 1
+              raise IO::Error.new("connection reset")
+            else
+              HTTP::Client::Response.new(200, body_io: IO::Memory.new("data"))
+            end
+          end
+
+        client = Client.new("us-east-1", "key", "secret")
+        http = Http.new(SIGNER, client.endpoint)
+
+        body = http.get("/flaky", &.body_io.gets_to_end)
+        body.should eq("data")
+        calls.should eq(2)
+      end
+
+      it "closes the client after IO::EOFError" do
+        WebMock.stub(:get, "https://s3.amazonaws.com/closed")
+          .to_return { raise IO::EOFError.new }
+
+        factory = HttpClientFactoryWithCloseCount.new
+        http = Http.new(SIGNER, URI.parse("https://s3.amazonaws.com"), factory)
+
+        expect_raises(IO::EOFError) { http.get("/closed", retries: 0) }
+        expect_raises(IO::EOFError) { http.get("/closed", retries: 0) { |_| } }
+
+        factory.clients.map(&.close_count).should eq([1, 1])
+      end
+
+      it "does not close the client after other IO errors" do
+        WebMock.stub(:get, "https://s3.amazonaws.com/reset")
+          .to_return { raise IO::Error.new("connection reset") }
+
+        factory = HttpClientFactoryWithCloseCount.new
+        http = Http.new(SIGNER, URI.parse("https://s3.amazonaws.com"), factory)
+
+        expect_raises(IO::Error) { http.get("/reset", retries: 0) }
+        expect_raises(IO::Error) { http.get("/reset", retries: 0) { |_| } }
+
+        factory.clients.map(&.close_count).should eq([0, 0])
+      end
+
+      it "does the first retry without delay" do
+        calls = 0
+        WebMock.stub(:get, "https://s3.amazonaws.com/flaky")
+          .to_return do
+            calls += 1
+            raise IO::Error.new("connection reset") if calls < 2
+            HTTP::Client::Response.new(200)
+          end
+
+        client = Client.new("us-east-1", "key", "secret")
+        http = HttpWithoutSleep.new(SIGNER, client.endpoint)
+
+        http.get("/flaky").status_code.should eq(200)
+        calls.should eq(2)
+        http.delays.should be_empty
+      end
+
+      it "waits before the next retries, with a growing delay" do
+        calls = 0
+        WebMock.stub(:get, "https://s3.amazonaws.com/flaky")
+          .to_return do
+            calls += 1
+            raise IO::Error.new("connection reset")
+          end
+
+        client = Client.new("us-east-1", "key", "secret")
+        http = HttpWithoutSleep.new(SIGNER, client.endpoint, retry_delay: 100.milliseconds)
+
+        expect_raises(IO::Error, "connection reset") do
+          http.get("/flaky", retries: 8) { |_| }
+        end
+        calls.should eq(9)
+        # The delay doubles, up to 32 times the base.
+        http.delays.should eq([1, 2, 4, 8, 16, 32, 32].map { |factor| 100.milliseconds * factor })
+      end
+
+      it "does not wait after IO::EOFError (closed connections can be retried immediately)" do
+        calls = 0
+        WebMock.stub(:get, "https://s3.amazonaws.com/closed")
+          .to_return do
+            calls += 1
+            raise IO::EOFError.new
+          end
+
+        client = Client.new("us-east-1", "key", "secret")
+        http = HttpWithoutSleep.new(SIGNER, client.endpoint)
+
+        expect_raises(IO::EOFError) { http.get("/closed", retries: 5) }
+        calls.should eq(6)
+        http.delays.should be_empty
       end
     end
 
